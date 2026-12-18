@@ -1,9 +1,13 @@
 import json
-from typing import List, Dict
+import time
+import uuid
+from typing import List
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from app.services.llm import stream_chat
+from app.core.logger import logger
+from app.core.config import settings
 
 app = FastAPI(title="Teacher Assistant API")
 
@@ -16,20 +20,24 @@ class ChatRequest(BaseModel):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "mock": settings.USE_MOCK}  # 记得顶部 import settings
 
 @app.post("/chat/stream")
 async def chat_stream(req: ChatRequest):
+    request_id = uuid.uuid4().hex[:8]
+    start = time.perf_counter()
     messages = [m.model_dump() for m in req.messages]
+    logger.info("request_id=%s chat_stream start | msg_count=%d", request_id, len(messages))
 
     async def event_generator():
         try:
             async for token in stream_chat(messages):
-                # SSE 格式
-                yield f"data: {json.dumps({'content': token}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'request_id': request_id, 'content': token}, ensure_ascii=False)}\n\n"
         except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
+            logger.exception("request_id=%s stream error: %s", request_id, str(e))
+            yield f"data: {json.dumps({'request_id': request_id, 'error': '服务内部错误，请稍后重试'}, ensure_ascii=False)}\n\n"
         finally:
+            logger.info("request_id=%s finished | cost=%.3fs", request_id, time.perf_counter() - start)
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
